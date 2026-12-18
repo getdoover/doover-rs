@@ -6,7 +6,7 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use serde_json::Value;
 
 use doover::docker::device_agent::Qos;
-use doover::utils::{generate_snowflake_id_at, SnowflakeType, DOOVER_EPOCH};
+use doover::utils::{generate_snowflake_id_at, SnowflakeType};
 
 /// A list of pins/values parsed from `3`, `[1,2,3]` or `1,2,3`
 /// (pydoover `int_or_list`).
@@ -141,16 +141,13 @@ pub fn parse_snowflake_bound(s: &str) -> Result<u64, String> {
         return Ok(id);
     }
     let millis = parse_iso8601_millis(s)?;
-    if millis < DOOVER_EPOCH {
-        return Err(format!("{s:?} is before the doover epoch (2025-01-01)"));
-    }
     Ok(generate_snowflake_id_at(millis, SnowflakeType::Unknown, 0, 0, false))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use doover::utils::unix_millis_from_snowflake;
+    use doover::utils::{unix_millis_from_snowflake, DOOVER_EPOCH};
     use serde_json::json;
 
     #[test]
@@ -239,8 +236,10 @@ mod tests {
         assert_eq!(id, (1_749_988_800_000 - DOOVER_EPOCH) << 22);
         assert_eq!(unix_millis_from_snowflake(id), 1_749_988_800_000);
 
-        // Before the doover epoch there is no representable snowflake.
-        assert!(parse_snowflake_bound("2024-06-15T12:00:00Z").is_err());
+        // Before 2025 it's a legacy-layout id for the same instant.
+        let id = parse_snowflake_bound("2024-06-15T12:00:00Z").unwrap();
+        assert_eq!(unix_millis_from_snowflake(id), 1_718_452_800_000);
+        assert!(parse_snowflake_bound("1960-01-01T00:00:00Z").is_err());
         assert!(parse_snowflake_bound("gibberish").is_err());
     }
 }

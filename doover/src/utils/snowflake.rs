@@ -4,12 +4,21 @@
 //! type << 4 | rand`, where `rand` cycles through a shuffled 0..16 sequence
 //! (here: an atomic counter xor a per-process salt, which serves the same
 //! purpose — distinguishing IDs minted in the same millisecond).
+//!
+//! Message IDs for times before [`LEGACY_BEFORE_MS`] use a second layout,
+//! `LEGACY_BASE + (unix_millis << 5 | sequence)`: always 14 digits, and below
+//! every current-format ID.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 00:00:00, Jan 1, 2025 — the doover epoch, in unix milliseconds.
 pub const DOOVER_EPOCH: u64 = 1_735_689_600_000;
+
+pub const LEGACY_BASE: u64 = 10_000_000_000_000;
+const LEGACY_END: u64 = 100_000_000_000_000;
+/// 00:00:00, Jan 2, 2025 — times before this get legacy-layout IDs.
+pub const LEGACY_BEFORE_MS: u64 = DOOVER_EPOCH + 86_400_000;
 
 /// The resource type encoded in bits 4..8 of a snowflake ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,7 +67,8 @@ pub fn generate_snowflake_id(type_id: SnowflakeType, region_id: u8, instance_id:
 ///
 /// `use_rand: false` (pydoover's default for `generate_snowflake_id_at`)
 /// zeroes the sequence bits, which is what `before`/`after` message-listing
-/// bounds want.
+/// bounds want. Times before [`LEGACY_BEFORE_MS`] get a legacy-layout ID,
+/// which has no type, region or instance bits.
 pub fn generate_snowflake_id_at(
     unix_millis: u64,
     type_id: SnowflakeType,
@@ -66,13 +76,21 @@ pub fn generate_snowflake_id_at(
     instance_id: u16,
     use_rand: bool,
 ) -> u64 {
+    if unix_millis < LEGACY_BEFORE_MS {
+        let sequence = if use_rand { next_rand() } else { 0 };
+        return LEGACY_BASE + (unix_millis << 5 | sequence);
+    }
     let rand = if use_rand { next_rand() } else { 0 };
     assemble(unix_millis - DOOVER_EPOCH, type_id, region_id, instance_id, rand)
 }
 
 /// Recover the unix-millisecond timestamp embedded in a snowflake ID.
 pub fn unix_millis_from_snowflake(snowflake_id: u64) -> u64 {
-    (snowflake_id >> 22) + DOOVER_EPOCH
+    if (LEGACY_BASE..LEGACY_END).contains(&snowflake_id) {
+        (snowflake_id - LEGACY_BASE) >> 5
+    } else {
+        (snowflake_id >> 22) + DOOVER_EPOCH
+    }
 }
 
 #[cfg(test)]
@@ -95,9 +113,20 @@ mod tests {
 
     #[test]
     fn no_rand_zeroes_low_bits() {
-        let id = generate_snowflake_id_at(DOOVER_EPOCH + 42, SnowflakeType::Unknown, 0, 0, false);
+        let id = generate_snowflake_id_at(LEGACY_BEFORE_MS + 42, SnowflakeType::Unknown, 0, 0, false);
         assert_eq!(id & 0xF, 0);
-        assert_eq!(id >> 22, 42);
+        assert_eq!(id >> 22, LEGACY_BEFORE_MS + 42 - DOOVER_EPOCH);
+    }
+
+    #[test]
+    fn pre_2025_ids_round_trip_and_sort_first() {
+        let times = [0, 1_000_000_000_123, LEGACY_BEFORE_MS - 1, LEGACY_BEFORE_MS];
+        let ids = times.map(|t| generate_snowflake_id_at(t, SnowflakeType::Message, 0, 0, false));
+        for (id, t) in ids.iter().zip(times) {
+            assert_eq!(unix_millis_from_snowflake(*id), t);
+        }
+        assert!(ids.windows(2).all(|w| w[0] < w[1]));
+        assert!(ids[..3].iter().all(|id| id.to_string().len() == 14));
     }
 
     #[test]

@@ -138,6 +138,10 @@ def gen_snowflake_fixtures():
         (123_456_789, SnowflakeType.Message, 3, 7),
         (86_400_000, SnowflakeType.Channel, 15, 1023),
         (999, SnowflakeType.OneShotMessage, 1, 1),
+        # Before 2025-01-02: the legacy layout, which has no type/region/instance bits.
+        (-DOOVER_EPOCH, SnowflakeType.Message, 0, 0),
+        (946_684_800_123 - DOOVER_EPOCH, SnowflakeType.Message, 3, 7),
+        (86_399_999, SnowflakeType.Message, 0, 0),
     ]:
         at = datetime.fromtimestamp(
             (DOOVER_EPOCH + millis_offset) / 1000, tz=timezone.utc

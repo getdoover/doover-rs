@@ -7,7 +7,7 @@ name: Release Package to APT Repository
 #   build    -- cross-compiles each arch with docker buildx + cargo-zigbuild on
 #               the runner (needs docker, which the apt CI container lacks)
 #   publish  -- packages + uploads inside spaneng/doover-apt-cicd-base, which is
-#               where debhelper/deb-s3/gpg live
+#               where debhelper and doover-apt-publish live
 #
 # The builder always runs natively on the runner and only the Rust target triple
 # changes, so there is no QEMU here despite the arm targets.
@@ -129,27 +129,5 @@ jobs:
           ls -l debian/build/
 
       - name: Publish packages
-        if: github.event_name != 'workflow_dispatch' || (github.event_name == 'workflow_dispatch' && github.event.inputs.confirmation != 'false')
-        env:
-          REPO_SIGNING_KEY_ID: ${{ vars.APT_RELEASE_REPO_SIGNING_KEY_ID }}
-          REPO_SIGNING_KEY_PASSPHRASE: ${{ secrets.APT_RELEASE_REPO_SIGNING_KEY_PASSPHRASE }}
-        run: |
-          set -eux
-          export GPG_TTY=`tty`
-          aws s3 cp s3://doover-apt-repo-private/apt_gpg_private.backup - | \
-            gpg --import --pinentry-mode=loopback --no-tty --batch --yes --passphrase ${REPO_SIGNING_KEY_PASSPHRASE}
-
-          aws s3 cp debian/build/ s3://doover-apt-packages/doover-grpc/ --recursive --exclude '*' --include '*.deb'
-
-          # --lock serializes repo-index updates; upload arches one at a time so
-          # the three .debs can't race each other for it.
-          for DEB in debian/build/*.deb; do
-            deb-s3 upload \
-              "${DEB}" \
-              --lock \
-              --preserve-versions \
-              --bucket "apt.u.doover.com" \
-              --s3-region "${AWS_DEFAULT_REGION}" \
-              --sign "${REPO_SIGNING_KEY_ID}" \
-              --gpg-options "\-\-pinentry-mode=loopback \-\-no-tty \-\-batch \-\-yes \-\-passphrase ${REPO_SIGNING_KEY_PASSPHRASE}"
-          done
+        # Signs with the repo key in KMS: no gpg key or passphrase in this job.
+        run: doover-apt-publish --preserve-versions debian/build/*.deb
